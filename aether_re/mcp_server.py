@@ -1076,6 +1076,78 @@ TOOLS = [
             "required": ["report_bundle", "output_html"]
         }
     },
+    {
+        "name": "aether_lief_inspect",
+        "description": "Inspeciona binários PE, ELF, Mach-O, DEX/OAT/VDEX via lief-project/LIEF (seções, imports, Rich header, mitigações ASLR/CFG/NX/PIE).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "target": {"type": "string", "description": "Caminho do binário alvo"},
+            },
+            "required": ["target"]
+        }
+    },
+    {
+        "name": "aether_yarax_scan",
+        "description": "Compila e executa regras YARA no motor oficial Rust VirusTotal/yara-x contra arquivo alvo.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "target": {"type": "string"},
+                "rules_source": {"type": "string", "description": "Regras YARA customizadas opcionais"},
+            },
+            "required": ["target"]
+        }
+    },
+    {
+        "name": "aether_egraph_dual_smt",
+        "description": "Simplifica expressões MBA via E-Graph Equality Saturation (egglog) e prova equivalência formal independente em Z3 + cvc5.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "expr_a": {"type": "string"},
+                "expr_b": {"type": "string"},
+                "bitwidth": {"type": "integer", "default": 64},
+            },
+            "required": ["expr_a"]
+        }
+    },
+    {
+        "name": "aether_dfir_sota_dissect",
+        "description": "Executa dissecação DFIR industrial via Rust evtx (PyEvtxParser), Fox-IT dissect (ESEDB SRUM/WebCache & regf), dpkt (IPv4/IPv6 PCAP) ou Volatility3.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "mode": {"type": "string", "enum": ["evtx", "esedb", "regf", "pcap", "volatility3"]},
+                "target": {"type": "string"},
+            },
+            "required": ["mode"]
+        }
+    },
+    {
+        "name": "aether_dotnet_ilspy_dncil",
+        "description": "Decompila assemblies .NET combinando FLARE dnfile + dncil (CIL exato) + ICSharpCode ILSpy (C# completo).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "target": {"type": "string"},
+            },
+            "required": ["target"]
+        }
+    },
+    {
+        "name": "aether_wasmtime_certify",
+        "description": "Executa módulos WebAssembly (.wasm/.wat) nativamente no JIT Cranelift (Bytecode Alliance Wasmtime) sobre vetores de teste.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "target": {"type": "string", "description": "Caminho de arquivo .wasm/.wat ou código WAT inline"},
+                "export_name": {"type": "string"},
+                "vectors": {"type": "array", "items": {"type": "array", "items": {"type": "integer"}}},
+            },
+            "required": ["target", "export_name", "vectors"]
+        }
+    },
 ]
 
 
@@ -1920,6 +1992,56 @@ class AetherMcpDispatcher:
         from aether_re.workbench_ui import generate_workbench_html
         return generate_workbench_html(report_bundle, output_html)
 
+    @staticmethod
+    def handle_lief_inspect(target: str) -> dict[str, Any]:
+        from aether_re.github_re_gears import analyze_binary_with_lief
+        return analyze_binary_with_lief(target)
+
+    @staticmethod
+    def handle_yarax_scan(target: str, rules_source: str | None = None) -> dict[str, Any]:
+        from aether_re.github_re_gears import compile_and_scan_yarax
+        return compile_and_scan_yarax(target, rules_source=rules_source)
+
+    @staticmethod
+    def handle_egraph_dual_smt(expr_a: str, expr_b: str | None = None, bitwidth: int = 64) -> dict[str, Any]:
+        from aether_re.github_re_gears import simplify_mba_egraph_and_dual_smt
+        return simplify_mba_egraph_and_dual_smt(expr_a, expr_b=expr_b, bitwidth=bitwidth)
+
+    @staticmethod
+    def handle_dfir_sota_dissect(mode: str, target: str | None = None) -> dict[str, Any]:
+        from aether_re.github_dfir_gears import (
+            analyze_esedb_srum_webcache,
+            analyze_registry_dissect,
+            dissect_pcap_dpkt_sota,
+            parse_evtx_rust_sota,
+            probe_volatility3_framework,
+        )
+        if mode == "volatility3":
+            return probe_volatility3_framework()
+        if not target:
+            raise ValueError(f"target is required for mode={mode}")
+        if mode == "evtx":
+            return parse_evtx_rust_sota(target)
+        if mode == "esedb":
+            return analyze_esedb_srum_webcache(target)
+        if mode == "regf":
+            return analyze_registry_dissect(target)
+        if mode == "pcap":
+            return dissect_pcap_dpkt_sota(target)
+        raise ValueError(f"Unsupported mode: {mode}")
+
+    @staticmethod
+    def handle_dotnet_ilspy_dncil(target: str) -> dict[str, Any]:
+        from aether_re.github_decompiler_bridges import decompile_dotnet_sota_ensemble
+        return decompile_dotnet_sota_ensemble(target)
+
+    @staticmethod
+    def handle_wasmtime_certify(target: str, export_name: str, vectors: list[list[int]]) -> dict[str, Any]:
+        from aether_re.github_decompiler_bridges import execute_and_certify_wasm_parity
+        p = Path(target)
+        src: bytes | str = p.read_bytes() if (len(target) < 260 and p.exists()) else target
+        return execute_and_certify_wasm_parity(src, export_name, vectors)
+
 
 def run_mcp_server() -> int:
     """Executa o loop stdio oficial do servidor MCP (JSON-RPC 2.0)."""
@@ -2221,6 +2343,18 @@ def run_mcp_server() -> int:
                         data = dispatcher.handle_vm_cfg_devirtualize(args["hex_bytes"], fn_name=args.get("fn_name", "devirt_vm_cfg"))
                     elif tool_name == "aether_workbench_export":
                         data = dispatcher.handle_workbench_export(dict(args["report_bundle"]), args["output_html"])
+                    elif tool_name == "aether_lief_inspect":
+                        data = dispatcher.handle_lief_inspect(args["target"])
+                    elif tool_name == "aether_yarax_scan":
+                        data = dispatcher.handle_yarax_scan(args["target"], rules_source=args.get("rules_source"))
+                    elif tool_name == "aether_egraph_dual_smt":
+                        data = dispatcher.handle_egraph_dual_smt(args["expr_a"], expr_b=args.get("expr_b"), bitwidth=int(args.get("bitwidth", 64)))
+                    elif tool_name == "aether_dfir_sota_dissect":
+                        data = dispatcher.handle_dfir_sota_dissect(args["mode"], target=args.get("target"))
+                    elif tool_name == "aether_dotnet_ilspy_dncil":
+                        data = dispatcher.handle_dotnet_ilspy_dncil(args["target"])
+                    elif tool_name == "aether_wasmtime_certify":
+                        data = dispatcher.handle_wasmtime_certify(args["target"], args["export_name"], list(args["vectors"]))
                     else:
                         raise ValueError(f"Ferramenta desconhecida: {tool_name}")
 

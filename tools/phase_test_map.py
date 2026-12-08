@@ -66,6 +66,7 @@ MODULE_PHASE: dict[str, str] = {
     "metrics": "F10", "benchmark": "F10",
     # F11 -- inteligencia assistida e revisao
     "assistant": "F11", "claims": "F11", "review_ui": "F11", "workbench_ui": "F12",
+    "github_re_gears": "F05", "github_dfir_gears": "F08", "github_decompiler_bridges": "F06",
     "mcp_server": "F11",
     # F12 -- homologacao independente e operacao
     "documentation": "F12", "external_attestations": "F12",

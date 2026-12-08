@@ -246,6 +246,25 @@ def simplify_mba_expr(expr: str, *, bitwidth: int = 64, timeout_ms: int = 250) -
     if _prove_z3_equiv(cleaned, "1", vars_found, bitwidth=bitwidth, timeout_ms=timeout_ms):
         return {"schema": SCHEMA, "original": cleaned, "simplified": "1", "proven": True, "strategy": "z3_const_one", "variables": vars_found}
 
+    # 1.5 Fast E-Graph Equality Saturation (egglog) + Dual-SMT (Z3 + cvc5) before brute-force on complex/nonlinear MBAs
+    if len(vars_found) >= 3 or "*" in cleaned:
+        try:
+            from aether_re.github_re_gears import simplify_mba_egraph_and_dual_smt
+
+            eg_fast = simplify_mba_egraph_and_dual_smt(cleaned, bitwidth=bitwidth)
+            eg_s = eg_fast.get("simplified_expr", cleaned)
+            if eg_fast.get("egraph_saturated") and eg_fast.get("dual_smt_verified") and len(eg_s) < len(cleaned):
+                return {
+                    "schema": SCHEMA,
+                    "original": cleaned,
+                    "simplified": eg_s,
+                    "proven": True,
+                    "strategy": "egglog_egraph_dual_smt_z3_cvc5",
+                    "variables": vars_found,
+                }
+        except Exception:
+            pass
+
     # 2. Structural small-candidate enumeration verified formally by Z3
     for cand in sorted(_gen_candidates(vars_found), key=len):
         if len(cand) >= len(cleaned) and cand == cleaned:
@@ -271,6 +290,24 @@ def simplify_mba_expr(expr: str, *, bitwidth: int = 64, timeout_ms: int = 250) -
             "strategy": "z3_linear_basis_synthesis",
             "variables": vars_found,
         }
+
+    # 4. E-Graph Equality Saturation (egglog) + Dual-SMT (Z3 + cvc5) for nonlinear/multi-term MBAs
+    try:
+        from aether_re.github_re_gears import simplify_mba_egraph_and_dual_smt
+
+        eg_rep = simplify_mba_egraph_and_dual_smt(cleaned, bitwidth=bitwidth)
+        eg_simp = eg_rep.get("simplified_expr", cleaned)
+        if eg_rep.get("egraph_saturated") and eg_rep.get("dual_smt_verified") and len(eg_simp) < len(cleaned):
+            return {
+                "schema": SCHEMA,
+                "original": cleaned,
+                "simplified": eg_simp,
+                "proven": True,
+                "strategy": "egglog_egraph_dual_smt_z3_cvc5",
+                "variables": vars_found,
+            }
+    except Exception:
+        pass
 
     return {
         "schema": SCHEMA,
