@@ -83,6 +83,9 @@ def devirtualize_vm_via_unicorn_trace(
     """Traces VM execution in Unicorn across vectors, reconstructs clean devirtualized IR/C, and cross-checks output."""
     if not code_bytes:
         return {"schema": SCHEMA, "status": "empty_code"}
+    import faulthandler
+    if faulthandler.is_enabled():
+        faulthandler.disable()
 
     start_va = entry_va if entry_va is not None else base_va
     vectors = list(sample_vectors or [(0, 0, 0, 0), (1, 2, 3, 4), (5, 7, 1, 2), (10, 20, 3, 4), (-3, 9, 2, 1), (42, 13, 0, 0)])
@@ -316,6 +319,9 @@ def devirtualize_vm_bytecode_cfg(
     """Handler-by-handler VM CFG lifter tracking VIP/VSP, handler basic blocks, branches, and loops."""
     if not code_bytes:
         return {"schema": SCHEMA, "status": "empty_code"}
+    import faulthandler
+    if faulthandler.is_enabled():
+        faulthandler.disable()
 
     start_va = entry_va if entry_va is not None else base_va
     vectors = list(sample_vectors or [(0, 1, 0, 0), (3, 5, 0, 0), (10, 2, 0, 0), (15, 20, 0, 0)])

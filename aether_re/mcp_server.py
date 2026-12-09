@@ -1118,7 +1118,7 @@ TOOLS = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "mode": {"type": "string", "enum": ["evtx", "esedb", "regf", "pcap", "volatility3"]},
+                "mode": {"type": "string", "enum": ["evtx", "esedb", "regf", "pcap", "iso", "volatility3"]},
                 "target": {"type": "string"},
             },
             "required": ["mode"]
@@ -1146,6 +1146,30 @@ TOOLS = [
                 "vectors": {"type": "array", "items": {"type": "array", "items": {"type": "integer"}}},
             },
             "required": ["target", "export_name", "vectors"]
+        }
+    },
+    {
+        "name": "aether_jvm_android_decompile",
+        "description": "Decompila Java (.class/.jar) via CFR 0.152 e Android (.dex/.apk) via JADX 1.5.1 com fallback puro Python.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "target": {"type": "string", "description": "Caminho de .class, .jar, .dex ou .apk"},
+            },
+            "required": ["target"]
+        }
+    },
+    {
+        "name": "aether_flirt_b2s_scan",
+        "description": "Executa matching de assinaturas FLIRT em Rust (python-flirt), extração C++ binary2strings e demangling MSVC/Rust.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "target": {"type": "string"},
+                "pat_source": {"type": "string"},
+                "symbols": {"type": "array", "items": {"type": "string"}},
+            },
+            "required": ["target"]
         }
     },
 ]
@@ -2013,6 +2037,7 @@ class AetherMcpDispatcher:
             analyze_esedb_srum_webcache,
             analyze_registry_dissect,
             dissect_pcap_dpkt_sota,
+            inspect_iso_udf_image,
             parse_evtx_rust_sota,
             probe_volatility3_framework,
         )
@@ -2028,6 +2053,8 @@ class AetherMcpDispatcher:
             return analyze_registry_dissect(target)
         if mode == "pcap":
             return dissect_pcap_dpkt_sota(target)
+        if mode == "iso":
+            return inspect_iso_udf_image(target)
         raise ValueError(f"Unsupported mode: {mode}")
 
     @staticmethod
@@ -2041,6 +2068,16 @@ class AetherMcpDispatcher:
         p = Path(target)
         src: bytes | str = p.read_bytes() if (len(target) < 260 and p.exists()) else target
         return execute_and_certify_wasm_parity(src, export_name, vectors)
+
+    @staticmethod
+    def handle_jvm_android_decompile(target: str) -> dict[str, Any]:
+        from aether_re.github_decompiler_bridges import decompile_jvm_and_android_sota
+        return decompile_jvm_and_android_sota(target)
+
+    @staticmethod
+    def handle_flirt_b2s_scan(target: str, pat_source: str | None = None, symbols: list[str] | None = None) -> dict[str, Any]:
+        from aether_re.github_re_gears import match_flirt_and_fast_strings
+        return match_flirt_and_fast_strings(Path(target).read_bytes(), pat_source=pat_source, symbols=symbols)
 
 
 def run_mcp_server() -> int:
@@ -2355,6 +2392,10 @@ def run_mcp_server() -> int:
                         data = dispatcher.handle_dotnet_ilspy_dncil(args["target"])
                     elif tool_name == "aether_wasmtime_certify":
                         data = dispatcher.handle_wasmtime_certify(args["target"], args["export_name"], list(args["vectors"]))
+                    elif tool_name == "aether_jvm_android_decompile":
+                        data = dispatcher.handle_jvm_android_decompile(args["target"])
+                    elif tool_name == "aether_flirt_b2s_scan":
+                        data = dispatcher.handle_flirt_b2s_scan(args["target"], pat_source=args.get("pat_source"), symbols=args.get("symbols"))
                     else:
                         raise ValueError(f"Ferramenta desconhecida: {tool_name}")
 

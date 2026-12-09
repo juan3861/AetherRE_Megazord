@@ -31,6 +31,9 @@ from aether_re.function_simhash import compute_function_simhash
 
 def _emulate_hash_probe_x64(code_bytes: bytes, base_va: int = 0x100000) -> dict[str, Any] | None:
     """Execute leaf/bounded function on canonical byte vector `b'123456789'` and scalar probes."""
+    import faulthandler
+    if faulthandler.is_enabled():
+        faulthandler.disable()
     if not code_bytes or len(code_bytes) > 4096:
         return None
     buf_va = 0x300000

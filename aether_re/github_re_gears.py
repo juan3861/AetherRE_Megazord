@@ -14,8 +14,14 @@ Integrates three flagship open-source engines from GitHub:
 from __future__ import annotations
 
 import ast
+import ctypes
+import functools
 from pathlib import Path
+import threading
 from typing import Any
+
+_DBGHELP_LOCK = threading.Lock()
+_SMT_NATIVE_LOCK = threading.RLock()
 
 
 BUILTIN_SOTA_YARAX_RULES = r"""
@@ -87,20 +93,25 @@ rule Aether_Suspicious_Injection_APIs {
 """
 
 
-def analyze_binary_with_lief(target: str | Path | bytes) -> dict[str, Any]:
+def analyze_binary_with_lief(target: str | Path | bytes, *, max_symbols: int = 512) -> dict[str, Any]:
     """Parse PE, ELF, or Mach-O binary via `lief-project/LIEF` extracting format-deep metadata & mitigations."""
     import lief
 
     lief.logging.disable()
-    if isinstance(target, (bytes, bytearray)):
-        binary = lief.parse(list(target))
-        src_label = "<memory_buffer>"
-    else:
-        p = Path(target).resolve()
-        if not p.is_file():
-            raise FileNotFoundError(f"Binary not found: {p}")
-        binary = lief.parse(str(p))
-        src_label = str(p)
+    try:
+        if isinstance(target, (bytes, bytearray)):
+            binary = lief.parse(list(target))
+            src_label = "<memory_buffer>"
+        else:
+            p = Path(target).resolve()
+            if not p.is_file():
+                raise FileNotFoundError(f"Binary not found: {p}")
+            binary = lief.parse(str(p))
+            src_label = str(p)
+    except FileNotFoundError:
+        raise
+    except Exception as exc:
+        return {"schema": "aether_lief_inspect.v1", "engine": "lief-project/LIEF", "valid": False, "error": str(exc)}
 
     if binary is None:
         return {"schema": "aether_lief_inspect.v1", "engine": "lief-project/LIEF", "valid": False, "source": src_label}
@@ -115,8 +126,10 @@ def analyze_binary_with_lief(target: str | Path | bytes) -> dict[str, Any]:
         }
         for s in getattr(binary, "sections", [])
     ]
-    imported_funcs = [str(getattr(f, "name", f)) for f in getattr(binary, "imported_functions", [])][:256]
-    exported_funcs = [str(getattr(f, "name", f)) for f in getattr(binary, "exported_functions", [])][:256]
+    all_imported = [str(getattr(f, "name", f)) for f in getattr(binary, "imported_functions", [])]
+    all_exported = [str(getattr(f, "name", f)) for f in getattr(binary, "exported_functions", [])]
+    imported_funcs = all_imported[:max_symbols]
+    exported_funcs = all_exported[:max_symbols]
 
     mitigations = {
         "has_nx": bool(getattr(binary, "has_nx", False)),
@@ -156,28 +169,34 @@ def analyze_binary_with_lief(target: str | Path | bytes) -> dict[str, Any]:
         "imagebase": hex(int(getattr(binary, "imagebase", 0))),
         "sections_count": len(sections),
         "sections": sections[:64],
-        "imported_functions_count": len(imported_funcs),
+        "imported_functions_count": len(all_imported),
         "imported_functions": imported_funcs,
-        "exported_functions_count": len(exported_funcs),
+        "exported_functions_count": len(all_exported),
         "exported_functions": exported_funcs,
         "security_mitigations": mitigations,
         "format_details": extra,
     }
 
 
+@functools.lru_cache(maxsize=16)
+def _compile_yarax_cached(src: str) -> Any:
+    import yara_x
+
+    compiler = yara_x.Compiler()
+    compiler.add_source(src)
+    return compiler.build()
+
+
 def compile_and_scan_yarax(
     target: str | Path | bytes,
     rules_source: str | None = None,
 ) -> dict[str, Any]:
-    """Compile YARA rules in VirusTotal's Rust `yara-x` engine and scan a file or memory buffer."""
+    """Compile (with LRU cache) YARA rules in VirusTotal's Rust `yara-x` engine and scan a file or buffer."""
     import yara_x
 
     data = bytes(target) if isinstance(target, (bytes, bytearray)) else Path(target).read_bytes()
     src = rules_source if rules_source and rules_source.strip() else BUILTIN_SOTA_YARAX_RULES
-
-    compiler = yara_x.Compiler()
-    compiler.add_source(src)
-    compiled_rules = compiler.build()
+    compiled_rules = _compile_yarax_cached(src)
     scan_res = yara_x.Scanner(compiled_rules).scan(data)
 
     matches: list[dict[str, Any]] = []
@@ -432,16 +451,17 @@ def simplify_mba_egraph_and_dual_smt(
     saturation_rounds: int = 8,
 ) -> dict[str, Any]:
     """Run `egglog` E-Graph Equality Saturation on `expr_a` and cross-verify equivalence in Z3 + cvc5."""
-    import egglog.bindings as eb
+    with _SMT_NATIVE_LOCK:
+        import egglog.bindings as eb
 
-    simplified_c = expr_a.strip()
-    egraph_sexpr = ""
-    egraph_applied = False
+        simplified_c = expr_a.strip()
+        egraph_sexpr = ""
+        egraph_applied = False
 
-    try:
-        vars_seen: set[str] = set()
-        sexpr_in = _ast_to_egglog_sexpr(ast.parse(expr_a, mode="eval").body, vars_seen)
-        prog = f"""
+        try:
+            vars_seen: set[str] = set()
+            sexpr_in = _ast_to_egglog_sexpr(ast.parse(expr_a, mode="eval").body, vars_seen)
+            prog = f"""
 (datatype Expr
     (Var String)
     (Num i64)
@@ -481,18 +501,18 @@ def simplify_mba_egraph_and_dual_smt(
 (run {int(saturation_rounds)})
 (extract $root)
 """
-        eg = eb.EGraph()
-        outputs = eg.parse_and_run_program(prog)
-        best = outputs[-1]
-        egraph_sexpr = best.termdag.to_string(best.term)
-        simplified_c = _sexpr_to_c(egraph_sexpr)
-        egraph_applied = True
-    except Exception:
-        egraph_applied = False
+            eg = eb.EGraph()
+            outputs = eg.parse_and_run_program(prog)
+            best = outputs[-1]
+            egraph_sexpr = best.termdag.to_string(best.term)
+            simplified_c = _sexpr_to_c(egraph_sexpr)
+            egraph_applied = True
+        except Exception:
+            egraph_applied = False
 
-    target_expr = expr_b.strip() if (expr_b and expr_b.strip()) else simplified_c
-    z3_ok, z3_ce, z3_bw = _prove_bv_equiv_z3(expr_a, target_expr, bitwidth)
-    cvc5_ok, cvc5_ce, cvc5_bw = _prove_bv_equiv_cvc5(expr_a, target_expr, bitwidth)
+        target_expr = expr_b.strip() if (expr_b and expr_b.strip()) else simplified_c
+        z3_ok, z3_ce, z3_bw = _prove_bv_equiv_z3(expr_a, target_expr, bitwidth)
+        cvc5_ok, cvc5_ce, cvc5_bw = _prove_bv_equiv_cvc5(expr_a, target_expr, bitwidth)
 
     return {
         "schema": "aether_egraph_dual_smt.v1",
@@ -508,4 +528,74 @@ def simplify_mba_egraph_and_dual_smt(
         "cvc5_equivalent": cvc5_ok,
         "dual_smt_verified": bool(z3_ok and cvc5_ok),
         "counterexample": z3_ce or cvc5_ce,
+    }
+
+
+BUILTIN_FLIRT_PAT = (
+    "554889E54883EC.................................................. 00 0000 0020 :0000 sysv_x64_frame_prologue\n"
+    "48895C2408574883EC20............................................ 00 0000 0020 :0000 msvc_x64_rbx_rdi_prologue\n"
+    "40534883EC20.................................................... 00 0000 0020 :0000 msvc_x64_rex_push_rbx_prologue\n"
+    "---\n"
+)
+
+
+@functools.lru_cache(maxsize=16)
+def _compile_flirt_cached(pat_src: str) -> Any:
+    import flirt
+
+    return flirt.compile(flirt.parse_pat(pat_src))
+
+
+def match_flirt_and_fast_strings(
+    code_or_binary: bytes,
+    *,
+    pat_source: str | None = None,
+    symbols: list[str] | None = None,
+    min_string_chars: int = 4,
+) -> dict[str, Any]:
+    """Run Rust `python-flirt` signature matching, C++ `binary2strings` extraction, and MSVC/Rust demangling."""
+    import binary2strings as b2s
+    import rust_demangler
+
+    matcher = _compile_flirt_cached(pat_source if pat_source and pat_source.strip() else BUILTIN_FLIRT_PAT)
+    flirt_hits: list[str] = []
+    if len(code_or_binary) >= 32:
+        for sig in matcher.match(code_or_binary):
+            for nm in getattr(sig, "names", ()):
+                name_s = nm[0] if isinstance(nm, (tuple, list)) else str(nm)
+                if name_s not in flirt_hits:
+                    flirt_hits.append(name_s)
+
+    raw_strs = b2s.extract_all_strings(code_or_binary, min_chars=min_string_chars)
+    extracted_strings = [
+        {"text": s[0], "encoding": s[1], "offset": s[2][0]}
+        for s in raw_strs[:128]
+    ]
+
+    demangled: dict[str, str] = {}
+    for sym in (symbols or []):
+        if sym.startswith("?"):
+            try:
+                with _DBGHELP_LOCK:
+                    fn = ctypes.windll.dbghelp.UnDecorateSymbolName
+                    fn.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint32, ctypes.c_uint32]
+                    fn.restype = ctypes.c_uint32
+                    buf = ctypes.create_string_buffer(512)
+                    if fn(sym.encode("ascii", errors="ignore"), buf, 512, 0):
+                        demangled[sym] = buf.value.decode("utf-8", errors="replace")
+            except Exception:
+                pass
+        elif sym.startswith(("_ZN", "__ZN")):
+            try:
+                demangled[sym] = rust_demangler.demangle(sym.lstrip("_") if sym.startswith("__ZN") else sym)
+            except Exception:
+                pass
+
+    return {
+        "schema": "aether_flirt_b2s.v1",
+        "engines": ["mandiant/python-flirt (Rust)", "mandiant/binary2strings (C++)", "dbghelp+rust-demangler"],
+        "flirt_matches": flirt_hits,
+        "total_strings_count": len(raw_strs),
+        "strings_sample": extracted_strings,
+        "demangled_symbols": demangled,
     }

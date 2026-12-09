@@ -270,6 +270,9 @@ def unpack_pe_in_sandbox(
 
     is_64 = machine == 0x8664
     mode = UC_MODE_64 if is_64 else UC_MODE_32
+    import faulthandler
+    if faulthandler.is_enabled():
+        faulthandler.disable()
     uc = Uc(UC_ARCH_X86, mode)
 
     image_base = int(pe.OPTIONAL_HEADER.ImageBase or (0x140000000 if is_64 else 0x400000))

@@ -21,6 +21,7 @@ tools/*
 !tools/benchmark_v20_field_reality.py
 !tools/benchmark_v24_github_sota_gears.py
 !tools/benchmark_world_sota_corpus.py
+!tools/stress_v25_industrial_torture.py
 !tools/build_discovery_100_catalog.py
 !tools/build_component_scorecard.py
 !tools/e2e_full_sota_summit.py

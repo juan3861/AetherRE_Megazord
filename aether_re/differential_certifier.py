@@ -361,9 +361,12 @@ def locate_divergence_rva(
 ) -> dict[str, Any]:
     """Trace an x64 function in Unicorn + Capstone to pinpoint basic-block RVAs and register states."""
     import capstone
+    import faulthandler
     import pefile
     import unicorn
     import unicorn.x86_const as uc_x86
+    if faulthandler.is_enabled():
+        faulthandler.disable()
 
     pe = pefile.PE(str(orig_binary_path), fast_load=True)
     img = pe.get_memory_mapped_image()

@@ -29,12 +29,21 @@ def parse_evtx_rust_sota(
     """Parse Windows `.evtx` via Rust `omerbenamram/evtx` (`PyEvtxParser`) with full nested JSON fidelity."""
     import evtx
 
-    if isinstance(evtx_source, (bytes, bytearray)):
-        stream: Any = io.BytesIO(bytes(evtx_source))
-    else:
-        stream = str(Path(evtx_source).resolve())
-
-    parser = evtx.PyEvtxParser(stream)
+    try:
+        if isinstance(evtx_source, (bytes, bytearray)):
+            stream: Any = io.BytesIO(bytes(evtx_source))
+        else:
+            stream = str(Path(evtx_source).resolve())
+        parser = evtx.PyEvtxParser(stream)
+    except Exception as exc:
+        return {
+            "schema": "aether_evtx_rust_sota.v1",
+            "engine": "omerbenamram/evtx (Rust PyEvtxParser)",
+            "valid": False,
+            "error": f"{type(exc).__name__}: {exc}",
+            "records_parsed": 0,
+            "records": [],
+        }
     records: list[dict[str, Any]] = []
     errors = 0
     for rec in parser.records_json():
@@ -210,13 +219,15 @@ def dissect_pcap_dpkt_sota(pcap_source: str | Path | bytes) -> dict[str, Any]:
 
     raw = bytes(pcap_source) if isinstance(pcap_source, (bytes, bytearray)) else Path(pcap_source).read_bytes()
     buf = io.BytesIO(raw)
-    reader: Any
-    if raw[:4] == b"\x0a\x0d\x0d\x0a":
-        reader = dpkt.pcapng.Reader(buf)
-        fmt = "pcapng"
-    else:
-        reader = dpkt.pcap.Reader(buf)
-        fmt = "pcap"
+    try:
+        if raw[:4] == b"\x0a\x0d\x0d\x0a":
+            reader: Any = dpkt.pcapng.Reader(buf)
+            fmt = "pcapng"
+        else:
+            reader = dpkt.pcap.Reader(buf)
+            fmt = "pcap"
+    except Exception as exc:
+        return {"schema": "aether_dpkt_pcap.v1", "engine": "kbandla/dpkt", "valid": False, "error": str(exc), "counts": {}}
 
     counts = {"total": 0, "ipv4": 0, "ipv6": 0, "tcp": 0, "udp": 0, "icmp": 0, "arp": 0}
     dns_names: list[str] = []
@@ -306,3 +317,59 @@ def probe_volatility3_framework() -> dict[str, Any]:
         "plugins_registered_count": len(plugin_list),
         "sample_plugins": [p for p in plugin_list if any(k in p.lower() for k in ("pslist", "malfind", "netscan", "cmdline", "dlllist"))][:25],
     }
+
+
+def inspect_iso_udf_image(
+    iso_source: str | Path | bytes,
+    *,
+    max_entries: int = 128,
+) -> dict[str, Any]:
+    """Forensically inspect ISO9660 / Joliet / RockRidge / UDF `.iso` images via `clalancette/pycdlib`."""
+    import hashlib
+    import pycdlib
+
+    iso = pycdlib.PyCdlib()
+    fh = io.BytesIO(bytes(iso_source)) if isinstance(iso_source, (bytes, bytearray)) else Path(iso_source).open("rb")
+    try:
+        iso.open_fp(fh)
+        walk_mode = "joliet_path" if iso.has_joliet() else ("rr_path" if iso.has_rock_ridge() else ("udf_path" if iso.has_udf() else "iso_path"))
+        files: list[dict[str, Any]] = []
+        for dirname, _dirlist, filelist in iso.walk(**{walk_mode: "/"}):
+            for fname in filelist:
+                if len(files) >= max_entries:
+                    break
+                full_p = (dirname.rstrip("/") + "/" + fname) if dirname != "/" else ("/" + fname)
+                extracted = io.BytesIO()
+                iso.get_file_from_iso_fp(extracted, **{walk_mode: full_p})
+                raw_f = extracted.getvalue()
+                files.append({
+                    "path": full_p,
+                    "size_bytes": len(raw_f),
+                    "sha256": hashlib.sha256(raw_f).hexdigest(),
+                    "preview_utf8": raw_f[:128].decode("utf-8", errors="replace"),
+                })
+            if len(files) >= max_entries:
+                break
+        return {
+            "schema": "aether_pycdlib_iso.v1",
+            "engine": "clalancette/pycdlib",
+            "valid": True,
+            "walk_mode": walk_mode,
+            "file_count": len(files),
+            "files": files,
+        }
+    except Exception as exc:
+        return {
+            "schema": "aether_pycdlib_iso.v1",
+            "engine": "clalancette/pycdlib",
+            "valid": False,
+            "error": f"{type(exc).__name__}: {exc}",
+            "files": [],
+        }
+    finally:
+        try:
+            iso.close()
+        except Exception:
+            pass
+        if not isinstance(iso_source, (bytes, bytearray)):
+            fh.close()

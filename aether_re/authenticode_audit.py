@@ -374,8 +374,29 @@ def audit_pe_authenticode(data: bytes) -> dict[str, Any]:
         return base_report
 
     pkcs7_der = blob[sec_file_off + 8:sec_file_off + win_len]
+    # Trim Windows 8-byte WIN_CERTIFICATE quadword padding zeros using exact ASN.1 DER SEQUENCE length
+    if len(pkcs7_der) >= 4 and pkcs7_der[0] == 0x30:
+        len_b = pkcs7_der[1]
+        if len_b < 0x80:
+            asn1_total = 2 + len_b
+        else:
+            n_len = len_b & 0x7F
+            if 1 <= n_len <= 4 and 2 + n_len <= len(pkcs7_der):
+                asn1_total = 2 + n_len + int.from_bytes(pkcs7_der[2 : 2 + n_len], "big")
+            else:
+                asn1_total = len(pkcs7_der)
+        if 4 <= asn1_total <= len(pkcs7_der):
+            pkcs7_der = pkcs7_der[:asn1_total]
     try:
-        certs = pkcs7.load_der_pkcs7_certificates(pkcs7_der)
+        import warnings
+
+        with warnings.catch_warnings():
+            warnings.filterwarnings(
+                "ignore",
+                message="PKCS#7 certificates could not be parsed as DER.*",
+                category=UserWarning,
+            )
+            certs = pkcs7.load_der_pkcs7_certificates(pkcs7_der)
     except Exception as exc:
         base_report["status"] = "signed_pkcs7_parse_error"
         base_report["authenticode"]["error"] = str(exc)

@@ -45,7 +45,10 @@ def _emulate_vector_coverage(
     max_insns: int = 8000,
 ) -> Tuple[set[int], int]:
     """Executes one input tuple on raw machine code in Unicorn and returns (visited_block_edges, return_val)."""
+    import faulthandler
     import struct
+    if faulthandler.is_enabled():
+        faulthandler.disable()
 
     uc = Uc(UC_ARCH_X86, UC_MODE_64 if is_64 else UC_MODE_32)
     span = ((max(len(code_bytes), 0x1000) + 0xFFF) & ~0xFFF) + 0x4000
